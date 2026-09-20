@@ -1,0 +1,143 @@
+          final double workspaceHeight = constraints.maxHeight;
+
+          // Canvas fills the viewport; OverflowBox lets components exist
+          // anywhere outside the visible area without being clipped.
+          final Widget canvas = DragTarget<String>(
+            onWillAcceptWithDetails: (_) => true,
+            onAcceptWithDetails: (details) =>
+                _addComponentAt(details.data, details.offset),
+            builder: (ctx, candidateData, _) {
+              return Stack(
+                children: [
+                  Positioned.fill(
+                    child: InteractiveViewer(
+                      transformationController: _transformationController,
+                      panEnabled: true,
+                      scaleEnabled: true,
+                      minScale: 0.1,
+                      maxScale: 4.0,
+                      boundaryMargin: const EdgeInsets.all(double.infinity),
+                      clipBehavior: Clip.none,
+                      onInteractionUpdate: (_) => setState(() {}),
+                      child: SizedBox(
+                        key: workspaceKey,
+                        width:  workspaceWidth,
+                        height: workspaceHeight,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: () {},
+                          onTapDown: (d) {
+                            if (isDrawingWire) {
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (isDrawingWire) cancelWireDrawing();
+                              });
+                            } else {
+                              _handleWorkspaceTap(
+                                _transformationController.toScene(d.localPosition));
+                            }
+                          },
+                          onDoubleTapDown: (d) => addBendPoint(
+                              _transformationController.toScene(d.localPosition)),
+                          onSecondaryTapDown: (d) {
+                            final localPos = _toLocal(d.globalPosition);
+                            final hitId = WirePainter.findWireAt(
+                                localPos, wires, esp32Pos, components);
+                            if (hitId != -1) {
+                              setState(() => selectedWireId = hitId);
+                              _showWireMenu(context, d.globalPosition);
+                            }
+                          },
+                          child: MouseRegion(
+                            onHover: (event) {
+                              if (isDrawingWire) {
+                                setState(() {
+                                  currentMousePosition =
+                                      _toLocal(event.position);
+                                });
+                              }
+                            },
+                            child: OverflowBox(
+                              alignment: Alignment.topLeft,
+                              minWidth: 0,
+                              minHeight: 0,
+                              maxWidth: double.infinity,
+                              maxHeight: double.infinity,
+                              child: Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  // Grid fills the viewport
+                                  SizedBox(
+                                    width:  workspaceWidth,
+                                    height: workspaceHeight,
+                                    child: WorkspaceGrid(scale: _currentScale),
+                                  ),
+                                  // Wires
+                                  SizedBox(
+                                    width:  workspaceWidth,
+                                    height: workspaceHeight,
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: WirePainter(
+                                          wires: wires,
+                                          esp32Pos: esp32Pos,
+                                          components: components,
+                                          selectedWireId: selectedWireId,
+                                          tempStart: isDrawingWire ? selectedStartPoint : null,
+                                          tempEnd:   isDrawingWire ? currentMousePosition : null,
+                                          scale: _currentScale,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  // ESP32 board
+                                  Positioned(
+                                    left: esp32Pos.dx,
+                                    top:  esp32Pos.dy,
+                                    child: GestureDetector(
+                                      onPanUpdate: (d) => setState(
+                                          () => esp32Pos += _toSceneDelta(d.delta)),
+                                      child: ESP32BoardWidget(
+                                          onPinSelected: startWireFromPin),
+                                    ),
+                                  ),
+                                  // Components
+                                  ...components.asMap().entries.map((entry) {
+                                    final int index = entry.key;
+                                    final CircuitComponent comp = entry.value;
+                                    return Positioned(
+                                      left: comp.position.dx,
+                                      top:  comp.position.dy,
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          if (isDrawingWire) return;
+                                          setState(() {
+                                            selectedComponentIndex = index;
+                                            selectedWireId = -1;
+                                          });
+                                        },
+                                        onPanUpdate: (d) => setState(
+                                            () => comp.position +=
+                                                _toSceneDelta(d.delta)),
+                                        child: ComponentWidget(
+                                          name: comp.name,
+                                          selected: selectedComponentIndex == index,
+                                          rotation: comp.rotation,
+                                          flipped:  comp.flipped,
+                                          onPinTap: (t, gp, lo) =>
+                                              handleTerminalTap(comp, t, gp, lo),
+                                          onRotateCW:  () => _rotateComponent(index, 90),
+                                          onRotateCCW: () => _rotateComponent(index, -90),
+                                          onFlip:   () => _flipComponent(index),
+                                          onDelete: () => _deleteComponent(index),
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
