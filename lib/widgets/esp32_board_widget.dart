@@ -13,6 +13,7 @@ class ESP32BoardWidget extends StatelessWidget {
   final double width;
   final double height;
   final String? activePin;
+  final Set<String>? activePins;
   final Map<String, Key>? pinKeys;
 
   const ESP32BoardWidget({
@@ -21,6 +22,7 @@ class ESP32BoardWidget extends StatelessWidget {
     this.width = 260,
     this.height = 430,
     this.activePin,
+    this.activePins,
     this.pinKeys,
   });
 
@@ -32,14 +34,14 @@ class ESP32BoardWidget extends StatelessWidget {
       '15',
       '2',
       '4',
-      'RX2',
-      'TX2',
+      '16',
+      '17',
       '5',
       '18',
       '19',
       '21',
-      'RX0',
-      'TX0',
+      '3',
+      '1',
       '22',
       '23',
     ];
@@ -106,7 +108,7 @@ class ESP32BoardWidget extends StatelessWidget {
                         boardWidth: boardWidth,
                         boardHeight: boardHeight,
                         onSelected: onPinSelected,
-                        isActive: activePin == pin,
+                        isActive: (activePins?.contains(pin) ?? false) || activePin == pin,
                       ),
                     )
                     .toList(),
@@ -209,7 +211,7 @@ class ESP32BoardWidget extends StatelessWidget {
                         boardWidth: boardWidth,
                         boardHeight: boardHeight,
                         onSelected: onPinSelected,
-                        isActive: activePin == pin,
+                        isActive: (activePins?.contains(pin) ?? false) || activePin == pin,
                       ),
                     )
                     .toList(),
@@ -280,11 +282,11 @@ const Map<String, List<_PinFunctionTag>> _pinFunctionTags = {
     _PinFunctionTag('ADC2_0', 'adc'),
     _PinFunctionTag('Touch0', 'touch'),
   ],
-  'RX2': [
+  '16': [
     _PinFunctionTag('Digital Input/Output', 'gpio'),
     _PinFunctionTag('U2_RXD', 'uart'),
   ],
-  'TX2': [
+  '17': [
     _PinFunctionTag('Digital Input/Output', 'gpio'),
     _PinFunctionTag('U2_TXD', 'uart'),
   ],
@@ -306,12 +308,12 @@ const Map<String, List<_PinFunctionTag>> _pinFunctionTags = {
     _PinFunctionTag('Digital Input/Output', 'gpio'),
     _PinFunctionTag('SDA', 'i2c'),
   ],
-  'RX0': [
+  '3': [
     _PinFunctionTag('Digital Input/Output', 'gpio'),
     _PinFunctionTag('U0_RXD', 'uart'),
     _PinFunctionTag('CLK2', 'control'),
   ],
-  'TX0': [
+  '1': [
     _PinFunctionTag('Digital Input/Output', 'gpio'),
     _PinFunctionTag('U0_TXD', 'uart'),
     _PinFunctionTag('CLK3', 'control'),
@@ -404,14 +406,14 @@ const Map<String, _PinMetadata> _pinMetadata = {
   '15': _PinMetadata('15', 'CS', Colors.cyanAccent),
   '2': _PinMetadata('2', 'LED', Colors.yellowAccent),
   '4': _PinMetadata('4', 'TOUCH', Colors.lightGreenAccent),
-  'RX2': _PinMetadata('16', 'RX2', Colors.tealAccent),
-  'TX2': _PinMetadata('17', 'TX2', Colors.tealAccent),
+  '16': _PinMetadata('16', 'RX2', Colors.tealAccent),
+  '17': _PinMetadata('17', 'TX2', Colors.tealAccent),
   '5': _PinMetadata('5', 'CS', Colors.cyanAccent),
   '18': _PinMetadata('18', 'SCK', Colors.cyanAccent),
   '19': _PinMetadata('19', 'MISO', Colors.cyanAccent),
   '21': _PinMetadata('21', 'SDA', Colors.orangeAccent),
-  'RX0': _PinMetadata('3', 'RX0', Colors.tealAccent),
-  'TX0': _PinMetadata('1', 'TX0', Colors.tealAccent),
+  '3': _PinMetadata('3', 'RX0', Colors.tealAccent),
+  '1': _PinMetadata('1', 'TX0', Colors.tealAccent),
   '22': _PinMetadata('22', 'SCL', Colors.orangeAccent),
   '23': _PinMetadata('23', 'MOSI', Colors.cyanAccent),
   'VIN': _PinMetadata('VIN', '5V', Colors.redAccent),

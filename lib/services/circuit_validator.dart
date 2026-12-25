@@ -68,22 +68,22 @@ class CircuitValidator {
             final requiredCap = _getRequiredCapabilityForPin(wires, components, actualPin);
             
             final inputOnly = {'34', '35', '36', '39'};
-            final strappingPins = {'0', '2', '5', '12', '15'};
-            final uartPins = {'1', '3'};
-            final adcPins = {'25', '26', '27', '32', '33', '34', '35', '36', '39'};
+            // Build the ADC-capable pin set from the board definition
+            // so any GPIO marked with PinCapability.adc is accepted.
+            final adcPins = esp32Pins
+                .where((p) => p.capabilities.contains(PinCapability.adc))
+                .map((p) => _resolvePinNumber(p.name))
+                .toSet();
 
-            if (uartPins.contains(pinNo)) {
-              errors.add('Wrong connection: Pin $actualPin is used for UART0 programming and can cause communication interference.');
-              hints.add('Avoid using RX0/TX0 programming pins. Use a safe digital I/O pin instead.');
-            } else if (requiredCap == PinCapability.adc) {
+            if (requiredCap == PinCapability.adc) {
               if (!adcPins.contains(pinNo)) {
                 errors.add('Wrong connection: Pin $actualPin is not an Analog/ADC input pin.');
                 hints.add('Connect to one of the dedicated analog input pins: 25, 26, 27, 32, or 33.');
               }
             } else if (requiredCap == PinCapability.digitalOutput || requiredCap == PinCapability.pwm) {
               if (inputOnly.contains(pinNo)) {
-                errors.add('Wrong connection: Pin $actualPin is input-only. Connect ${req.componentName.toLowerCase()} to digital input or output GPIO pin.');
-                hints.add('Connect to a general-purpose output-capable GPIO pin.');
+                errors.add('Wrong connection: Pin $actualPin is input-only and cannot power an output. Connect ${req.componentName.toLowerCase()} to a digital output GPIO pin (e.g., GPIO 2, 4, 18, 19, 21, 22).');
+                hints.add('Pin 34, 35, 36, and 39 are input-only on the ESP32. Move the wire to an output-capable GPIO pin.');
               }
             }
           }
@@ -121,6 +121,31 @@ class CircuitValidator {
         if (connectedTerminals.isNotEmpty && (connectedTerminals.length < 2 || !connectedTerminals.contains('A') || !connectedTerminals.contains('B'))) {
           errors.add('Wrong connection: ${comp.name} is not connected properly. Both terminals (A and B) must be used.');
           hints.add('Ensure you wire one connection to terminal A and the other to terminal B of ${comp.name}.');
+        }
+      }
+    }
+
+    // Check that every flexible-GPIO required connection resolves to a DISTINCT pin.
+    // This catches cases like wiring two LEDs to the same GPIO, which makes the
+    // block-code palette show only one pin block instead of two.
+    {
+      final seenActualPins = <String, String>{}; // actualPin → reqPin that claimed it first
+      for (final req in level.requiredConnections) {
+        if (req.esp32Pin == null || nonGpio.contains(req.esp32Pin)) continue;
+        final reqPin = req.esp32Pin!;
+        final actualPin = _findConnectedPin(wires, components, req.componentName, req.terminal);
+        if (actualPin == null || nonGpio.contains(actualPin)) continue;
+        if (seenActualPins.containsKey(actualPin) && seenActualPins[actualPin] != reqPin) {
+          errors.add(
+            'Wrong connection: ${req.componentName} and another component are both connected '
+            'to pin $actualPin. Each component needs its own separate GPIO pin.',
+          );
+          hints.add(
+            'Use a different digital GPIO for ${req.componentName}. '
+            'Each LED chain must be on its own unique pin.',
+          );
+        } else {
+          seenActualPins[actualPin] = reqPin;
         }
       }
     }
@@ -271,6 +296,8 @@ class CircuitValidator {
     switch (pinName) {
       case 'RX2': return '16';
       case 'TX2': return '17';
+      case 'RX1': return '9';
+      case 'TX1': return '10';
       case 'RX0': return '3';
       case 'TX0': return '1';
       case 'VN': return '39';
@@ -311,7 +338,7 @@ class CircuitValidator {
       if (uTerm == 'ECHO') return PinCapability.digitalInput;
     }
     if (uComp.contains('BUZZER')) {
-      if (uTerm == '+' || uTerm == 'A') return PinCapability.digitalOutput;
+      if (uTerm == '+' || uTerm == 'PLUS' || uTerm == 'A') return PinCapability.digitalOutput;
     }
     if (uComp.contains('IR SENSOR')) {
       if (uTerm == 'OUT') return PinCapability.digitalInput;
@@ -368,8 +395,9 @@ class CircuitValidator {
   static String _capabilityToName(PinCapability cap) {
     switch (cap) {
       case PinCapability.digitalInput:
+        return 'digital input';
       case PinCapability.digitalOutput:
-        return 'digital input or output';
+        return 'digital output';
       case PinCapability.pwm:
         return 'PWM (analog output)';
       case PinCapability.adc:
@@ -378,6 +406,13 @@ class CircuitValidator {
         return 'capacitive touch';
     }
   }
+
+  static String? findConnectedPin(
+    List<WireModel> wires,
+    List<CircuitComponent> components,
+    String compName,
+    String terminal,
+  ) => _findConnectedPin(wires, components, compName, terminal);
 
   static String? _findConnectedPin(
     List<WireModel> wires,
@@ -587,14 +622,40 @@ class CircuitValidator {
   static bool _termMatch(String? termName, String expected, bool isSymmetric) {
     if (termName == null) return false;
     if (isSymmetric) return true;
-    return termName == expected;
+    if (termName == expected) return true;
+    final t = termName.toUpperCase().trim();
+    final e = expected.toUpperCase().trim();
+    if (t == e) return true;
+    if ((t == '+' || t == 'PLUS') && (e == '+' || e == 'PLUS')) return true;
+    if ((t == '-' || t == 'MINUS') && (e == '-' || e == 'MINUS')) return true;
+    return false;
   }
 
   static Set<int> _idsFor(List<CircuitComponent> components, String name) {
     final searchName = name.toUpperCase();
+    // Numbered resistors (e.g. "RESISTOR 1", "10K RESISTOR 2") must match
+    // exactly so chains for different resistors don't bleed into each other.
     if (searchName.contains('RESISTOR')) {
+      // If the search name ends with a digit it is a specific numbered resistor
+      // — use exact matching. Plain "RESISTOR" still matches all resistors.
+      final hasNumber = RegExp(r'\d$').hasMatch(searchName);
+      if (hasNumber) {
+        return components
+            .where((c) => c.name.toUpperCase() == searchName)
+            .map((c) => c.id)
+            .toSet();
+      }
       return components
           .where((c) => c.name.toUpperCase().contains('RESISTOR'))
+          .map((c) => c.id)
+          .toSet();
+    }
+    // Numbered LEDs (e.g. "LED 1", "LED 2") must also match exactly so each
+    // chain is traced independently.
+    final hasNumber = RegExp(r'\d$').hasMatch(searchName);
+    if (hasNumber) {
+      return components
+          .where((c) => c.name.toUpperCase() == searchName)
           .map((c) => c.id)
           .toSet();
     }

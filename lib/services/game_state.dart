@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'audio_service.dart';
+import '../data/levels.dart' show levels;
 
 /// Global game progress — level unlocks, coins, shop, settings,
 /// stars, streaks, achievements, stats, and daily challenges.
@@ -16,6 +17,10 @@ class GameState extends ChangeNotifier {
   Set<String> _ownedItems    = {};
   bool      _musicEnabled    = true;
   bool      _soundEnabled    = true;
+
+  // ── Learning Modules (educational levels + quizzes) ────────────────
+  // Keys are "moduleId:level" (level is 1-based, matching ModuleLevel.level).
+  final Set<String> _completedModuleLevels = {};
 
   final Map<int, int> _descriptionChances = {};
   final Map<int, DateTime> _descriptionFirstUse = {};
@@ -101,6 +106,21 @@ class GameState extends ChangeNotifier {
   bool isCompleted(int levelIndex) => _completedLevels.contains(levelIndex);
   bool ownsItem(String id)         => _ownedItems.contains(id);
 
+  // ── Learning Module getters ────────────────────────────────────────
+  static String _moduleKey(String moduleId, int level) => '$moduleId:$level';
+  bool isModuleLevelCompleted(String moduleId, int level) =>
+      _completedModuleLevels.contains(_moduleKey(moduleId, level));
+  bool isModuleLevelUnlocked(String moduleId, int level) =>
+      level <= 1 || _completedModuleLevels.contains(_moduleKey(moduleId, level - 1));
+  int completedModuleLevelCount(String moduleId) {
+    final prefix = '$moduleId:';
+    int n = 0;
+    for (final k in _completedModuleLevels) {
+      if (k.startsWith(prefix)) n++;
+    }
+    return n;
+  }
+
   // ══════════════════════════════════════════════════════════════════════
   //  Init / Load / Save
   // ══════════════════════════════════════════════════════════════════════
@@ -120,7 +140,11 @@ class GameState extends ChangeNotifier {
     _musicEnabled   = prefs.getBool('musicEnabled') ?? true;
     _soundEnabled   = prefs.getBool('soundEnabled') ?? true;
 
-    for (int i = 0; i < 30; i++) {
+    // ── Learning Modules ────────────────────────────────────────────
+    _completedModuleLevels
+        .addAll(prefs.getStringList('completedModuleLevels') ?? <String>[]);
+
+    for (int i = 0; i < levels.length; i++) {
       _descriptionChances[i] = prefs.getInt('desc_chances_$i') ?? 5;
       final descTime = prefs.getInt('desc_first_use_$i');
       if (descTime != null) {
@@ -129,7 +153,7 @@ class GameState extends ChangeNotifier {
     }
 
     // ── Stars ────────────────────────────────────────────────────────
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < levels.length; i++) {
       final s = prefs.getInt('levelStars_$i');
       if (s != null) _levelStars[i] = s;
     }
@@ -153,7 +177,7 @@ class GameState extends ChangeNotifier {
     _totalWiresConnected  = prefs.getInt('totalWiresConnected')  ?? 0;
     _totalBlocksArranged  = prefs.getInt('totalBlocksArranged')  ?? 0;
     _endlessWayHighScore  = prefs.getInt('endlessWayHighScore')  ?? 0;
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < levels.length; i++) {
       final f = prefs.getInt('fastest_$i');
       if (f != null) _fastestCompletion[i] = f;
     }
@@ -185,6 +209,9 @@ class GameState extends ChangeNotifier {
     await prefs.setBool('musicEnabled', _musicEnabled);
     await prefs.setBool('soundEnabled', _soundEnabled);
 
+    await prefs.setStringList(
+        'completedModuleLevels', _completedModuleLevels.toList());
+
     final List<Future> futures = [];
     _descriptionChances.forEach((key, val) {
       futures.add(prefs.setInt('desc_chances_$key', val));
@@ -192,7 +219,7 @@ class GameState extends ChangeNotifier {
     _descriptionFirstUse.forEach((key, val) {
       futures.add(prefs.setInt('desc_first_use_$key', val.millisecondsSinceEpoch));
     });
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < levels.length; i++) {
       if (!_descriptionFirstUse.containsKey(i)) {
         futures.add(prefs.remove('desc_first_use_$i'));
       }
@@ -390,9 +417,11 @@ class GameState extends ChangeNotifier {
       _totalCoinsEarned += reward;
       _completedLevels.add(levelIndex);
     }
-    // Always unlock this level and the next one
+    // Always unlock this level and the next one (if it exists)
     _unlockedLevels.add(levelIndex);
-    _unlockedLevels.add(levelIndex + 1);
+    if (levelIndex + 1 < levels.length) {
+      _unlockedLevels.add(levelIndex + 1);
+    }
 
     // Update best star rating
     final prev = _levelStars[levelIndex] ?? 0;
@@ -412,6 +441,22 @@ class GameState extends ChangeNotifier {
       _noHintCompletions++;
     }
 
+    await _save();
+    notifyListeners();
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  //  Learning Module completion
+  // ══════════════════════════════════════════════════════════════════════
+  /// Marks one educational module level complete, awards [reward] coins the
+  /// first time only, and implicitly unlocks the next level.
+  Future<void> completeModuleLevel(String moduleId, int level, int reward) async {
+    final key = _moduleKey(moduleId, level);
+    if (!_completedModuleLevels.contains(key)) {
+      _completedModuleLevels.add(key);
+      _totalCoins += reward;
+      _totalCoinsEarned += reward;
+    }
     await _save();
     notifyListeners();
   }
@@ -563,6 +608,7 @@ class GameState extends ChangeNotifier {
     _ownedItems      = {'led_red', 'resistor'};
     _descriptionChances.clear();
     _descriptionFirstUse.clear();
+    _completedModuleLevels.clear();
 
     // Reset engagement features
     _levelStars.clear();
@@ -589,6 +635,7 @@ class GameState extends ChangeNotifier {
     await prefs.remove('completed_workspace_tutorial');
     await prefs.remove('completed_block_code_tutorial');
     await prefs.remove('completed_simulation_tutorial');
+    await prefs.remove('completedModuleLevels');
     
     // Clear engagement data
     await prefs.remove('noHintCompletions');
@@ -604,7 +651,7 @@ class GameState extends ChangeNotifier {
     await prefs.remove('lastDailyChallengeDate');
     await prefs.remove('dailyChallengeCompleted');
 
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < levels.length; i++) {
       await prefs.remove('ws_chances_$i');
       await prefs.remove('ws_first_use_$i');
       await prefs.remove('block_chances_$i');

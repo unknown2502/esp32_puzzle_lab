@@ -132,6 +132,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   }
 
   List<SparkyStep> get _workspaceSteps {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) return const [];
     final level = levels[widget.levelIndex];
     final String goalText = widget.levelIndex == 1
         ? 'Build a traffic light using three LEDs and resistors. Each light stays ON for 3 seconds before cycling.'
@@ -571,8 +572,433 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     await prefs.setString(_storageKey, jsonEncode(payload));
   }
 
+  /// Seeds a pre-built circuit for levels that need one (debug or locked).
+  /// Called once when there is no saved state for that level index.
+  Future<void> _seedDebugCircuitIfNeeded(SharedPreferences prefs) async {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) return;
+    final level = levels[widget.levelIndex];
+    // Seed for skip-block-code debug levels OR lock-circuit levels.
+    if (!level.skipBlockCode && !level.lockCircuit) return;
+
+    // ── Dispatch to the right seeder ──────────────────────────────────────
+    if (widget.levelIndex == 26) {
+      await _seedLedDebuggingCircuit(prefs);   // LED module Stage 3 L1
+    } else if (widget.levelIndex == 31) {
+      await _seedLdrBuggyCircuit(prefs);       // LDR module Stage 3 L1
+    } else if (widget.levelIndex == 32) {
+      await _seedDualLdrCircuit(prefs);        // LDR module Stage 3 L2
+    } else if (widget.levelIndex == 44) {
+      await _seedUltrasonicObjectCounterBuggyCircuit(prefs); // Ultrasonic Stage 3 L1
+    } else if (widget.levelIndex == 51) {
+      await _seedTemperatureSensorBuggyCircuit(prefs); // Temperature Sensor Stage 3 L1
+    }
+  }
+
+  /// Original LED debugging circuit (3 LEDs with 3 bugs).
+  Future<void> _seedLedDebuggingCircuit(SharedPreferences prefs) async {
+    // ── Component IDs ──────────────────────────────────────────────────────
+    const int idR1 = 1000001;
+    const int idR2 = 1000002;
+    const int idR3 = 1000003;
+    const int idLedRed    = 1000004;
+    const int idLedYellow = 1000005;
+    const int idLedGreen  = 1000006;
+
+    // ── Component positions (scene-space, 40-px-grid-aligned) ──
+    // ESP32 board is placed at (80, 80) by default.
+    // We lay out the 6 components in two rows to the right of the board.
+    final comps = [
+      CircuitComponent(id: idR1, name: 'RESISTOR 1', position: const Offset(320, 80)),
+      CircuitComponent(id: idR2, name: 'RESISTOR 2', position: const Offset(520, 80)),
+      CircuitComponent(id: idR3, name: 'RESISTOR 3', position: const Offset(720, 80)),
+      // RED LED — flipped so anode is on the RIGHT (reversed polarity bug)
+      CircuitComponent(id: idLedRed,    name: 'RED LED',    position: const Offset(320, 200), flipped: true),
+      CircuitComponent(id: idLedYellow, name: 'YELLOW LED', position: const Offset(520, 200)),
+      CircuitComponent(id: idLedGreen,  name: 'GREEN LED',  position: const Offset(720, 200)),
+    ];
+
+    // ── Wire IDs ──
+    const int wIdR1toGpio2   = 2000001;
+    const int wIdR1toRedA    = 2000002;
+    const int wIdRedBtoGnd   = 2000003;
+    const int wIdGpio34toR2  = 2000004;
+    const int wIdR2toYellowA = 2000005;
+    const int wIdYellowBtoGnd= 2000006;
+    const int wIdGreenBtoGnd = 2000007; // GREEN: only GND on cathode, no GPIO
+
+    // The ESP32 pin local offsets come from esp32_board_widget.dart.
+    // We use approximate offsets; the validator uses pin names not pixel positions.
+    // Wire colour: GPIO = lightGreen, GND = grey.
+    const Color gpioColor = Color(0xFF90EE90); // lightGreen
+    const Color gndColor  = Color(0xFF888888); // grey
+    const Color adcColor  = Color(0xFFFFAA00); // amber — marks the ADC bug visually
+
+    final ws = [
+      // ── RED LED chain (polarity reversed: resistor goes to terminal B/cathode) ──
+      // R1 terminal A ← GPIO 2
+      WireModel(
+        id: wIdR1toGpio2,
+        startAnchor: const WireAnchor.esp32Pin(pin: '2', localOffset: Offset(24.7, 107.5)),
+        endAnchor: const WireAnchor.componentTerminal(id: idR1, terminal: 'A'),
+        color: gpioColor,
+      ),
+      // R1 terminal B → RED LED terminal B (cathode — BUG: should go to anode A)
+      WireModel(
+        id: wIdR1toRedA,
+        startAnchor: const WireAnchor.componentTerminal(id: idR1, terminal: 'B'),
+        endAnchor: const WireAnchor.componentTerminal(id: idLedRed, terminal: 'B'),
+        color: gpioColor,
+      ),
+      // RED LED terminal A (anode) → GND (BUG: anode should NOT go to GND)
+      WireModel(
+        id: wIdRedBtoGnd,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLedRed, terminal: 'A'),
+        color: gndColor,
+      ),
+
+      // ── YELLOW LED chain (GPIO 34 — input-only ADC pin, BUG) ──
+      WireModel(
+        id: wIdGpio34toR2,
+        startAnchor: const WireAnchor.esp32Pin(pin: '34', localOffset: Offset(235.3, 322.5)),
+        endAnchor: const WireAnchor.componentTerminal(id: idR2, terminal: 'A'),
+        color: adcColor,
+      ),
+      WireModel(
+        id: wIdR2toYellowA,
+        startAnchor: const WireAnchor.componentTerminal(id: idR2, terminal: 'B'),
+        endAnchor: const WireAnchor.componentTerminal(id: idLedYellow, terminal: 'A'),
+        color: adcColor,
+      ),
+      WireModel(
+        id: wIdYellowBtoGnd,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLedYellow, terminal: 'B'),
+        color: gndColor,
+      ),
+
+      // ── GREEN LED chain (no GPIO connection — only cathode GND, BUG) ──
+      WireModel(
+        id: wIdGreenBtoGnd,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLedGreen, terminal: 'B'),
+        color: gndColor,
+      ),
+    ];
+
+    final payload = jsonEncode({
+      'esp32Pos': {'dx': 80.0, 'dy': 200.0},
+      'components': comps.map((c) => c.toJson()).toList(),
+      'wires': ws.map((w) => w.toJson()).toList(),
+    });
+    await prefs.setString(_storageKey, payload);
+  }
+
+  /// LDR Stage 3 Level 1 — buggy Light Sensitive LED circuit.
+  /// Bug 1: VCC wired to GPIO 5 instead of 3V3.
+  /// Bug 2: AO wired to GPIO 22 (no ADC capability).
+  Future<void> _seedLdrBuggyCircuit(SharedPreferences prefs) async {
+    const int idLdr  = 2000001;
+    const int idLed  = 2000002;
+    const int idRes  = 2000003;
+
+    final comps = [
+      CircuitComponent(id: idLdr, name: 'LDR SENSOR', position: const Offset(340, 120)),
+      CircuitComponent(id: idRes, name: 'RESISTOR',   position: const Offset(340, 280)),
+      CircuitComponent(id: idLed, name: 'LED',        position: const Offset(560, 280)),
+    ];
+
+    const Color gpioColor = Color(0xFF90EE90);
+    const Color gndColor  = Color(0xFF888888);
+    const Color bugColor  = Color(0xFFFF6666); // red — marks buggy wires
+
+    final ws = [
+      // BUG 1: VCC → GPIO 5 (should be 3V3)
+      WireModel(
+        id: 3000001,
+        startAnchor: const WireAnchor.esp32Pin(pin: '5', localOffset: Offset(24.7, 215.0)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr, terminal: 'VCC'),
+        color: bugColor,
+      ),
+      // GND → LDR GND  (correct)
+      WireModel(
+        id: 3000002,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr, terminal: 'GND'),
+        color: gndColor,
+      ),
+      // BUG 2: AO → GPIO 22 (not ADC-capable)
+      WireModel(
+        id: 3000003,
+        startAnchor: const WireAnchor.esp32Pin(pin: '22', localOffset: Offset(24.7, 376.2)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr, terminal: 'AO'),
+        color: bugColor,
+      ),
+      // GPIO 2 → RESISTOR A  (correct)
+      WireModel(
+        id: 3000004,
+        startAnchor: const WireAnchor.esp32Pin(pin: '2', localOffset: Offset(24.7, 107.5)),
+        endAnchor: const WireAnchor.componentTerminal(id: idRes, terminal: 'A'),
+        color: gpioColor,
+      ),
+      // RESISTOR B → LED A  (correct)
+      WireModel(
+        id: 3000005,
+        startAnchor: const WireAnchor.componentTerminal(id: idRes, terminal: 'B'),
+        endAnchor: const WireAnchor.componentTerminal(id: idLed, terminal: 'A'),
+        color: gpioColor,
+      ),
+      // GND → LED B  (correct)
+      WireModel(
+        id: 3000006,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLed, terminal: 'B'),
+        color: gndColor,
+      ),
+    ];
+
+    final payload = jsonEncode({
+      'esp32Pos': {'dx': 80.0, 'dy': 180.0},
+      'components': comps.map((c) => c.toJson()).toList(),
+      'wires': ws.map((w) => w.toJson()).toList(),
+    });
+    await prefs.setString(_storageKey, payload);
+  }
+
+  /// LDR Stage 3 Level 2 — two LDR sensors correctly wired (circuit locked).
+  /// LDR SENSOR 1: VCC→3V3, GND→GND, AO→GPIO 34
+  /// LDR SENSOR 2: VCC→3V3, GND→GND, DO→GPIO 18
+  Future<void> _seedDualLdrCircuit(SharedPreferences prefs) async {
+    const int idLdr1 = 4000001;
+    const int idLdr2 = 4000002;
+
+    final comps = [
+      CircuitComponent(id: idLdr1, name: 'LDR SENSOR 1', position: const Offset(340, 100)),
+      CircuitComponent(id: idLdr2, name: 'LDR SENSOR 2', position: const Offset(340, 280)),
+    ];
+
+    const Color pwrColor  = Color(0xFFFF6B35); // orange — power
+    const Color gndColor  = Color(0xFF888888); // grey — ground
+    const Color adcColor  = Color(0xFFFFD700); // gold — ADC
+    const Color digColor  = Color(0xFF90EE90); // green — digital
+
+    final ws = [
+      // ── LDR SENSOR 1 ─────────────────────────────────────────────
+      WireModel(
+        id: 5000001,
+        startAnchor: const WireAnchor.esp32Pin(pin: '3V3', localOffset: Offset(24.7, 26.9)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr1, terminal: 'VCC'),
+        color: pwrColor,
+      ),
+      WireModel(
+        id: 5000002,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr1, terminal: 'GND'),
+        color: gndColor,
+      ),
+      WireModel(
+        id: 5000003,
+        startAnchor: const WireAnchor.esp32Pin(pin: '34', localOffset: Offset(235.3, 322.5)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr1, terminal: 'AO'),
+        color: adcColor,
+      ),
+      // ── LDR SENSOR 2 ─────────────────────────────────────────────
+      WireModel(
+        id: 5000004,
+        startAnchor: const WireAnchor.esp32Pin(pin: '3V3', localOffset: Offset(24.7, 26.9)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr2, terminal: 'VCC'),
+        color: pwrColor,
+      ),
+      WireModel(
+        id: 5000005,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr2, terminal: 'GND'),
+        color: gndColor,
+      ),
+      WireModel(
+        id: 5000006,
+        startAnchor: const WireAnchor.esp32Pin(pin: '18', localOffset: Offset(24.7, 241.9)),
+        endAnchor: const WireAnchor.componentTerminal(id: idLdr2, terminal: 'DO'),
+        color: digColor,
+      ),
+    ];
+
+    final payload = jsonEncode({
+      'esp32Pos': {'dx': 80.0, 'dy': 160.0},
+      'components': comps.map((c) => c.toJson()).toList(),
+      'wires': ws.map((w) => w.toJson()).toList(),
+    });
+    await prefs.setString(_storageKey, payload);
+  }
+
+  /// Ultrasonic Stage 3 Level 1 — buggy Conveyor Object Counter circuit.
+  /// Bug 1: TRIG and ECHO swapped (TRIG on GPIO 18, ECHO on GPIO 5).
+  /// Bug 2: OLED SDA and SCL swapped (SDA on GPIO 22, SCL on GPIO 21).
+  /// Bug 3: HC-SR04 VCC connected to GPIO 34 (input-only ADC pin, cannot supply power).
+  Future<void> _seedUltrasonicObjectCounterBuggyCircuit(SharedPreferences prefs) async {
+    const int idSonic = 7000001;
+    const int idOled  = 7000002;
+
+    final comps = [
+      CircuitComponent(id: idSonic, name: 'HC-SR04 SENSOR', position: const Offset(340, 100)),
+      CircuitComponent(id: idOled,  name: 'OLED DISPLAY',   position: const Offset(580, 100)),
+    ];
+
+    const Color pwrColor = Color(0xFFFF6B35); // orange — power
+    const Color gndColor = Color(0xFF888888); // grey — ground
+    const Color bugColor = Color(0xFFFF4D4D); // red — wrong / buggy wires
+
+    final ws = [
+      // ── BUG 1a: TRIG connected to GPIO 18 instead of GPIO 5 (SWAPPED) ──
+      WireModel(
+        id: 7100001,
+        startAnchor: const WireAnchor.esp32Pin(pin: '18', localOffset: Offset(24.7, 241.9)),
+        endAnchor: const WireAnchor.componentTerminal(id: idSonic, terminal: 'TRIG'),
+        color: bugColor,
+      ),
+      // ── BUG 1b: ECHO connected to GPIO 5 instead of GPIO 18 (SWAPPED) ──
+      WireModel(
+        id: 7100002,
+        startAnchor: const WireAnchor.esp32Pin(pin: '5', localOffset: Offset(24.7, 215.0)),
+        endAnchor: const WireAnchor.componentTerminal(id: idSonic, terminal: 'ECHO'),
+        color: bugColor,
+      ),
+      // ── BUG 2a: OLED SDA connected to GPIO 22 instead of GPIO 21 (SWAPPED) ──
+      WireModel(
+        id: 7100003,
+        startAnchor: const WireAnchor.esp32Pin(pin: '22', localOffset: Offset(24.7, 376.2)),
+        endAnchor: const WireAnchor.componentTerminal(id: idOled, terminal: 'SDA'),
+        color: bugColor,
+      ),
+      // ── BUG 2b: OLED SCL connected to GPIO 21 instead of GPIO 22 (SWAPPED) ──
+      WireModel(
+        id: 7100004,
+        startAnchor: const WireAnchor.esp32Pin(pin: '21', localOffset: Offset(24.7, 295.7)),
+        endAnchor: const WireAnchor.componentTerminal(id: idOled, terminal: 'SCL'),
+        color: bugColor,
+      ),
+      // ── BUG 3: HC-SR04 VCC connected to GPIO 34 (input-only ADC pin!) ──
+      WireModel(
+        id: 7100005,
+        startAnchor: const WireAnchor.esp32Pin(pin: '34', localOffset: Offset(235.3, 322.5)),
+        endAnchor: const WireAnchor.componentTerminal(id: idSonic, terminal: 'VCC'),
+        color: bugColor,
+      ),
+      // ── Correct pre-wired connections ───────────────────────────
+      // HC-SR04 GND → ESP32 GND
+      WireModel(
+        id: 7100006,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idSonic, terminal: 'GND'),
+        color: gndColor,
+      ),
+      // OLED VCC → ESP32 3V3
+      WireModel(
+        id: 7100007,
+        startAnchor: const WireAnchor.esp32Pin(pin: '3V3', localOffset: Offset(24.7, 26.9)),
+        endAnchor: const WireAnchor.componentTerminal(id: idOled, terminal: 'VCC'),
+        color: pwrColor,
+      ),
+      // OLED GND → ESP32 GND
+      WireModel(
+        id: 7100008,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idOled, terminal: 'GND'),
+        color: gndColor,
+      ),
+    ];
+
+    final payload = jsonEncode({
+      'esp32Pos': {'dx': 80.0, 'dy': 160.0},
+      'components': comps.map((c) => c.toJson()).toList(),
+      'wires': ws.map((w) => w.toJson()).toList(),
+    });
+    await prefs.setString(_storageKey, payload);
+  }
+
+  /// Temperature Sensor module Stage 3 Level 1: Debug Overheating Alarm Circuit.
+  /// Pre-seeds DHT11 MODULE and BUZZER with 2 bugs:
+  /// Bug 1: DHT11 VCC is wired to GPIO 15 (should be 3V3).
+  /// Bug 2: Buzzer polarity is reversed: (+) is to GND, (−) is to GPIO 26.
+  Future<void> _seedTemperatureSensorBuggyCircuit(SharedPreferences prefs) async {
+    const int idDht = 8000001;
+    const int idBuzzer = 8000002;
+
+    final comps = [
+      CircuitComponent(id: idDht, name: 'DHT11 MODULE', position: const Offset(340, 100)),
+      CircuitComponent(id: idBuzzer, name: 'BUZZER', position: const Offset(580, 100)),
+    ];
+
+    const Color gndColor = Color(0xFF888888); // grey — ground
+    const Color dataColor = Color(0xFF38BDF8); // cyan — data/gpio
+    const Color bugColor = Color(0xFFFF4D4D); // red — wrong / buggy wires
+
+    final ws = [
+      // ── BUG 1: DHT11 VCC connected to GPIO 15 instead of 3V3 ─────────────
+      WireModel(
+        id: 8100001,
+        startAnchor: const WireAnchor.esp32Pin(pin: '15', localOffset: Offset(24.7, 80.6)),
+        endAnchor: const WireAnchor.componentTerminal(id: idDht, terminal: 'VCC'),
+        color: bugColor,
+      ),
+      // ── Correct: DHT11 GND to ESP32 GND ─────────────────────────────────
+      WireModel(
+        id: 8100002,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idDht, terminal: 'GND'),
+        color: gndColor,
+      ),
+      // ── Correct: DHT11 DATA to ESP32 GPIO 4 ─────────────────────────────
+      WireModel(
+        id: 8100003,
+        startAnchor: const WireAnchor.esp32Pin(pin: '4', localOffset: Offset(24.7, 134.4)),
+        endAnchor: const WireAnchor.componentTerminal(id: idDht, terminal: 'DATA'),
+        color: dataColor,
+      ),
+      // ── BUG 2a: Buzzer (+) connected to GND (REVERSED POLARITY) ──────────
+      WireModel(
+        id: 8100004,
+        startAnchor: const WireAnchor.esp32Pin(pin: 'GND', localOffset: Offset(24.7, 53.8)),
+        endAnchor: const WireAnchor.componentTerminal(id: idBuzzer, terminal: '+'),
+        color: bugColor,
+      ),
+      // ── BUG 2b: Buzzer (-) connected to GPIO 26 (REVERSED POLARITY) ──────
+      WireModel(
+        id: 8100005,
+        startAnchor: const WireAnchor.esp32Pin(pin: '26', localOffset: Offset(235.3, 188.1)),
+        endAnchor: const WireAnchor.componentTerminal(id: idBuzzer, terminal: '-'),
+        color: bugColor,
+      ),
+    ];
+
+    final payload = jsonEncode({
+      'esp32Pos': {'dx': 80.0, 'dy': 160.0},
+      'components': comps.map((c) => c.toJson()).toList(),
+      'wires': ws.map((w) => w.toJson()).toList(),
+    });
+    await prefs.setString(_storageKey, payload);
+  }
+
+  // Seed version — bump this whenever wire offsets in seed methods change,
+  // so stale cached seeds are replaced automatically.
+  static const int _seedVersion = 4;
+
   Future<void> _loadWorkspaceState() async {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) return;
     final prefs = await SharedPreferences.getInstance();
+    final level = levels[widget.levelIndex];
+    final bool needsSeed = level.skipBlockCode || level.lockCircuit;
+
+    if (needsSeed) {
+      // Re-seed when the saved version is older than current, or when there
+      // is no saved state at all.
+      final savedVersion = prefs.getInt('${_storageKey}_seedVer') ?? 0;
+      if (savedVersion < _seedVersion) {
+        await _seedDebugCircuitIfNeeded(prefs);
+        await prefs.setInt('${_storageKey}_seedVer', _seedVersion);
+      }
+    }
+
     final saved = prefs.getString(_storageKey);
     if (saved == null) return;
     try {
@@ -620,14 +1046,65 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
     return Offset((p.dx / g).round() * g, (p.dy / g).round() * g);
   }
 
+  List<String> get _panelComponents {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) return const [];
+    final reqs = levels[widget.levelIndex].requiredComponents;
+    final List<String> result = [];
+    final Set<String> seen = {};
+
+    for (final c in reqs) {
+      final trimmed = c.trim();
+      final match = RegExp(r'^(.*?)\s+\d+$').firstMatch(trimmed);
+      final base = match != null ? match.group(1)!.trim() : trimmed;
+      if (!seen.contains(base.toUpperCase())) {
+        seen.add(base.toUpperCase());
+        result.add(base);
+      }
+    }
+    return result;
+  }
+
+  String _resolvePlacementName(String panelName) {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) return panelName;
+    final reqs = levels[widget.levelIndex].requiredComponents;
+    final baseUpper = panelName.trim().toUpperCase();
+
+    // Check if the current level specifies numbered variants for this component base (e.g. LED 1, LED 2)
+    final numberedReqs = reqs.where((r) {
+      final m = RegExp(r'^(.*?)\s+(\d+)$').firstMatch(r.trim());
+      return m != null && m.group(1)!.trim().toUpperCase() == baseUpper;
+    }).toList();
+
+    if (numberedReqs.isNotEmpty) {
+      final placedNames = components.map((c) => c.name.trim().toUpperCase()).toSet();
+
+      // 1. Assign the first required numbered variant not currently on the workspace
+      for (final req in numberedReqs) {
+        if (!placedNames.contains(req.trim().toUpperCase())) {
+          return req;
+        }
+      }
+
+      // 2. If all required ones are placed, find the next available sequential number
+      int nextNum = 1;
+      while (placedNames.contains('$baseUpper $nextNum')) {
+        nextNum++;
+      }
+      return '$panelName $nextNum';
+    }
+
+    return panelName;
+  }
+
   void _addComponentAt(String name, Offset globalDrop) {
     final ctx = workspaceKey.currentContext;
     if (ctx == null) return;
     AudioService.play('click.mp3');
+    final actualName = _resolvePlacementName(name);
     setState(() {
       components.add(CircuitComponent(
         id: DateTime.now().millisecondsSinceEpoch,
-        name: name,
+        name: actualName,
         position: _snapToGrid(_toLocal(globalDrop)),
       ));
       isComponentDrawerOpen = false;
@@ -645,10 +1122,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
       esp32Pos.dy + 40 + (idx % 5) * 100.0,
     );
     AudioService.play('click.mp3');
+    final actualName = _resolvePlacementName(name);
     setState(() {
       components.add(CircuitComponent(
           id: DateTime.now().millisecondsSinceEpoch,
-          name: name,
+          name: actualName,
           position: _snapToGrid(pos)));
     });
   }
@@ -692,6 +1170,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   }
 
   void startWireFromPin(String pin, Offset globalPos, Offset pinLocal) {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length || levels[widget.levelIndex].lockCircuit) return; // locked circuit — no new wires
     _terminalHandledPointer = true;
     AudioService.play('click.mp3');
     // If a wire is already being drawn from a component terminal,
@@ -718,6 +1197,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
   void startWireFromTerminal(CircuitComponent comp, String terminal,
       Offset globalPos, Offset localOff) {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length || levels[widget.levelIndex].lockCircuit) return; // locked circuit — no new wires
     AudioService.play('click.mp3');
     setState(() {
       selectedWireId = -1;
@@ -959,16 +1439,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
 
 
   void _onBlockCodePressed() {
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) return;
+    final level = levels[widget.levelIndex];
     final result = CircuitValidator.validate(
-        level: levels[widget.levelIndex], components: components, wires: wires);
+        level: level, components: components, wires: wires);
     if (result.isValid) {
       AudioService.play('click.mp3');
-      Navigator.push(context, MaterialPageRoute(
-          builder: (_) => BlockCodeScreen(
-                levelIndex: widget.levelIndex,
-                wires: wires,
-                components: components,
-              )));
+      if (level.skipBlockCode) {
+        // Debug / circuit-only levels go straight to simulation.
+        Navigator.push(context, MaterialPageRoute(
+            builder: (_) => SimulationScreen(levelIndex: widget.levelIndex)));
+      } else {
+        Navigator.push(context, MaterialPageRoute(
+            builder: (_) => BlockCodeScreen(
+                  levelIndex: widget.levelIndex,
+                  wires: wires,
+                  components: components,
+                  esp32Pos: esp32Pos,
+                )));
+      }
     } else {
       GameState.instance.deductLife();
       if (GameState.instance.currentLives <= 0) return;
@@ -1123,9 +1612,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
   // ── Build ──────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final bool isAddComponentEnabled = !_showTutorial ||
+    if (widget.levelIndex < 0 || widget.levelIndex >= levels.length) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF121212),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('Level not found', style: TextStyle(color: Colors.white, fontSize: 18)),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Back'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final bool isDebugLevel   = levels[widget.levelIndex].skipBlockCode;
+    final bool isLockedCircuit = levels[widget.levelIndex].lockCircuit;
+    final bool isAddComponentEnabled = !isDebugLevel && !isLockedCircuit && (!_showTutorial ||
         (_sparkyStep < _workspaceSteps.length &&
-            _workspaceSteps[_sparkyStep].targetKey == _addComponentKey);
+            _workspaceSteps[_sparkyStep].targetKey == _addComponentKey));
 
     final bool isCloseDrawerEnabled = !_showTutorial ||
         (_sparkyStep < _workspaceSteps.length &&
@@ -1224,6 +1733,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                 },
                 onDoubleTapDown: (d) => addBendPoint(d.localPosition),
                 onSecondaryTapDown: (d) {
+                  if (isLockedCircuit) return;
                   final sp = _toLocal(d.globalPosition);
                   final id = WirePainter.findWireAt(sp, wires, esp32Pos, components);
                   if (id != -1) {
@@ -1351,17 +1861,21 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                                   AudioService.play('click.mp3');
                                   _deleteComponent(idx);
                                 },
-                                terminalKeys: comp.name == 'LED'
-                                    ? {
-                                        'A': _ledAnodeKey,
-                                        'B': _ledCathodeKey,
-                                      }
-                                    : comp.name == 'RESISTOR'
+                                terminalKeys: (_showTutorial && widget.levelIndex == 0)
+                                    ? (comp.name == 'LED' &&
+                                            idx == components.indexWhere((c) => c.name == 'LED')
                                         ? {
-                                            'A': _resistorAKey,
-                                            'B': _resistorBKey,
+                                            'A': _ledAnodeKey,
+                                            'B': _ledCathodeKey,
                                           }
-                                        : null,
+                                        : comp.name == 'RESISTOR' &&
+                                                idx == components.indexWhere((c) => c.name == 'RESISTOR')
+                                            ? {
+                                                'A': _resistorAKey,
+                                                'B': _resistorBKey,
+                                              }
+                                            : null)
+                                    : null,
                               ),
                             ),
                           ),
@@ -1405,16 +1919,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                   const Text('Wire selected',
                       style: TextStyle(color: Colors.yellowAccent, fontSize: 13)),
                   const SizedBox(width: 16),
-                  _wireBtn(Icons.delete, 'Delete', Colors.redAccent, () {
-                    AudioService.play('click.mp3');
-                    deleteSelectedWire();
-                  }),
-                  const SizedBox(width: 8),
-                  _wireBtn(Icons.undo, 'Undo', Colors.cyanAccent, () {
-                    AudioService.play('click.mp3');
-                    undoLastWire();
-                  }),
-                  const SizedBox(width: 8),
+                  if (!isLockedCircuit) ...[
+                    _wireBtn(Icons.delete, 'Delete', Colors.redAccent, () {
+                      AudioService.play('click.mp3');
+                      deleteSelectedWire();
+                    }),
+                    const SizedBox(width: 8),
+                    _wireBtn(Icons.undo, 'Undo', Colors.cyanAccent, () {
+                      AudioService.play('click.mp3');
+                      undoLastWire();
+                    }),
+                    const SizedBox(width: 8),
+                  ],
                   _wireBtn(Icons.close, 'Deselect', Colors.white54, () {
                     AudioService.play('click.mp3');
                     setState(() => selectedWireId = -1);
@@ -1719,7 +2235,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen> with TickerProviderSt
                   width: drawerW,
                   onAdd: addComponent,
                   showHeader: false,
-                  components: levels[widget.levelIndex].requiredComponents,
+                  components: _panelComponents,
                   itemKeys: {
                     'LED': _ledItemKey,
                     'RESISTOR': _resistorItemKey,

@@ -368,7 +368,8 @@ void _drawTopPin(Canvas canvas, String label, Offset dot, Offset lineEnd, Color 
 class _LEDPainter extends CustomPainter {
   final bool selected;
   final Color ledColor;
-  const _LEDPainter({required this.selected, required this.ledColor});
+  final String? labelText;
+  const _LEDPainter({required this.selected, required this.ledColor, this.labelText});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -427,7 +428,7 @@ class _LEDPainter extends CustomPainter {
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7));
     }
 
-    final String label = _colorLabel(ledColor);
+    final String label = labelText ?? _colorLabel(ledColor);
     final tp = TextPainter(
       text: TextSpan(
           text: label,
@@ -455,7 +456,7 @@ class _LEDPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LEDPainter old) =>
-      old.selected != selected || old.ledColor != ledColor;
+      old.selected != selected || old.ledColor != ledColor || old.labelText != labelText;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1086,7 +1087,12 @@ class _ComponentWidgetState extends State<ComponentWidget> {
       Color ledColor = Colors.red;
       if (upper.contains('YELLOW')) ledColor = Colors.yellow;
       if (upper.contains('GREEN'))  ledColor = Colors.green;
-      return _LEDPainter(selected: selected, ledColor: ledColor);
+      String? customLabel;
+      final match = RegExp(r'(\d+)$').firstMatch(name.trim());
+      if (match != null) {
+        customLabel = 'LED ${match.group(1)}';
+      }
+      return _LEDPainter(selected: selected, ledColor: ledColor, labelText: customLabel);
     }
     if (upper.contains('BUTTON') || upper.contains('BTN')) {
       return _PushButtonPainter(selected: selected);

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../painters/block_painter.dart';
 
 class GPIOBlockWidget extends StatelessWidget {
   final int gpio;
@@ -50,75 +51,36 @@ class GPIOBlockWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 260,
-      height: 75,
-      decoration: BoxDecoration(
-        color: getBlockColor(),
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: getBlockColor().withValues(alpha: 0.4),
-            blurRadius: 12,
-            spreadRadius: 2,
-          ),
-        ],
-      ),
-      child: Row(
+    return SizedBox(
+      width: 220,
+      height: 70,
+      child: Stack(
         children: [
-          const SizedBox(width: 15),
-
-          Icon(
-            getIcon(),
-            color: Colors.white,
-            size: 28,
+          CustomPaint(
+            size: const Size(220, 70),
+            painter: BlockPainter(getBlockColor()),
           ),
-
-          const SizedBox(width: 12),
-
-          Expanded(
-            child: Column(
-              mainAxisAlignment:
-                  MainAxisAlignment.center,
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
+          Positioned.fill(
+            child: Row(
               children: [
-                const Text(
-                  "GPIO BLOCK",
-                  style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
+                const SizedBox(width: 18),
+                Icon(
+                  getIcon(),
+                  color: Colors.white,
+                  size: 26,
                 ),
-
-                Text(
-                  "GPIO $gpio → $action",
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    "GPIO $gpio $action",
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
-            ),
-          ),
-
-          Container(
-            width: 35,
-            height: 35,
-            margin: const EdgeInsets.only(
-              right: 12,
-            ),
-            decoration: BoxDecoration(
-              color: Colors.white24,
-              borderRadius:
-                  BorderRadius.circular(8),
-            ),
-            child: const Icon(
-              Icons.settings,
-              color: Colors.white,
-              size: 18,
             ),
           ),
         ],
